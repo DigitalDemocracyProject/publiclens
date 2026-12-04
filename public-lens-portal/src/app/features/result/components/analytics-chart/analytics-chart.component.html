@@ -1,0 +1,12 @@
+<div class="analytics-chart" [style.--chart-height.px]="height">
+  <!-- Keep canvas always mounted so Chart.js can initialize reliably. -->
+  <div class="chart-canvas-wrap" [class.chart-canvas-wrap--hidden]="!hasData">
+    <canvas #canvas role="img" [attr.aria-label]="ariaLabel"></canvas>
+  </div>
+  @if (!hasData) {
+    <p class="chart-empty">No chart data available for this view.</p>
+  }
+  @if (hasData && renderError) {
+    <p class="chart-empty chart-empty--error">{{ renderError }}</p>
+  }
+</div>

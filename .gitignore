@@ -1,0 +1,30 @@
+# IDE history and temporary files
+**/.history/
+**/.idea/
+**/.vscode/
+
+# Python
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.venv/
+**/venv/
+**/env/
+**/.coverage
+**/htmlcov/
+
+# Node / Angular
+**/node_modules/
+**/dist/
+**/.angular/cache/
+**/coverage/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Logs and system files
+*.log
+.DS_Store
+Thumbs.db

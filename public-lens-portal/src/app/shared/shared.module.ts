@@ -16,6 +16,12 @@ export type { QuestionInfo } from './models/question-info.model';
 export type { DemographicInfo } from './models/demographic-info.model';
 export type { SurveyInfo } from './models/survey-info.model';
 export type { UserResponseInfo } from './models/user-response-info.model';
+export type {
+  SurveyResultsResponse,
+  QuestionResult,
+  ChartSeries,
+  DemographicOverview,
+} from './models/survey-results.model';
 
 // Export enums
 export { AnswerType } from './enums/answer-type.enum';

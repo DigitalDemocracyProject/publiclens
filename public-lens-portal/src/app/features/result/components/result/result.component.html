@@ -1,34 +1,445 @@
 <div class="result-page">
   <div class="result-inner">
-    <h1 class="result-title">Survey results</h1>
-    <p class="result-intro">
-      Breakdowns below use sample aggregates for demonstration. Connect your analytics API to replace this data.
-    </p>
+    <header class="result-header">
+      <p class="eyebrow">Analytics dashboard</p>
+      <h1 class="result-title">Survey Results</h1>
+      <p class="result-intro">
+        Choose a survey, apply demographic filters, and explore charts that update
+        from the analytics service.
+      </p>
+    </header>
 
-    <section class="chart-section">
-      <h2 class="chart-heading">{{ questions[0].title }}</h2>
-      <mat-form-field appearance="outline" class="dim-select">
-        <mat-label>Break down by</mat-label>
-        <mat-select [value]="selectedDimQ5" (selectionChange)="onDimQ5Change($event.value)">
-          <mat-option *ngFor="let d of dimensions" [value]="d.id">{{ d.label }}</mat-option>
-        </mat-select>
-      </mat-form-field>
-      <div class="chart-canvas-wrap">
-        <canvas #chartSalaries aria-label="Chart for salaries question"></canvas>
+    <section class="panel selector-panel" aria-label="Survey selection">
+      <div class="selector-head">
+        <div>
+          <h2 class="panel-title">Survey</h2>
+          <p class="panel-desc">
+            @if (surveyId()) {
+              Showing analytics for <strong>{{ surveyTitle() }}</strong>
+              @if (isLatestSurvey(surveyId())) {
+                <span class="new-label">new</span>
+              }
+            } @else {
+              Select a survey to view analytics.
+            }
+          </p>
+        </div>
       </div>
+
+      @if (surveysLoading()) {
+        <p class="inline-status">Loading surveys…</p>
+      } @else if (surveysError()) {
+        <div class="inline-error">
+          <p>{{ surveysError() }}</p>
+          <button type="button" class="retry-btn" (click)="retry()">Retry</button>
+        </div>
+      } @else if (!surveys().length) {
+        <p class="inline-status">No surveys are available yet.</p>
+      } @else {
+        <div
+          class="survey-picker select-shell--survey"
+          [class.survey-picker--open]="surveyMenuOpen()"
+          (click)="$event.stopPropagation()"
+        >
+          <button
+            type="button"
+            id="results-survey-select"
+            class="survey-picker-trigger"
+            [attr.aria-expanded]="surveyMenuOpen()"
+            aria-haspopup="listbox"
+            aria-controls="results-survey-listbox"
+            (click)="toggleSurveyMenu()"
+          >
+            <span class="survey-picker-value">
+              <span class="survey-picker-name">{{ surveyTitle() }}</span>
+              @if (isLatestSurvey(surveyId())) {
+                <span class="new-label">new</span>
+              }
+            </span>
+            <span class="select-chevron" aria-hidden="true"></span>
+          </button>
+
+          @if (surveyMenuOpen()) {
+            <ul
+              id="results-survey-listbox"
+              class="survey-picker-menu"
+              role="listbox"
+              [attr.aria-activedescendant]="'survey-opt-' + surveyId()"
+            >
+              @for (survey of surveys(); track survey.id) {
+                <li role="presentation">
+                  <button
+                    type="button"
+                    class="survey-picker-option"
+                    role="option"
+                    [id]="'survey-opt-' + survey.id"
+                    [attr.aria-selected]="survey.id === surveyId()"
+                    [class.survey-picker-option--active]="survey.id === surveyId()"
+                    (click)="chooseSurvey(survey.id)"
+                  >
+                    <span class="survey-picker-name">{{
+                      survey.surveyName || 'Untitled survey'
+                    }}</span>
+                    @if (isLatestSurvey(survey.id)) {
+                      <span class="new-label">new</span>
+                    }
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      }
     </section>
 
-    <section class="chart-section">
-      <h2 class="chart-heading">{{ questions[1].title }}</h2>
-      <mat-form-field appearance="outline" class="dim-select">
-        <mat-label>Break down by</mat-label>
-        <mat-select [value]="selectedDimQ6" (selectionChange)="onDimQ6Change($event.value)">
-          <mat-option *ngFor="let d of dimensions" [value]="d.id">{{ d.label }}</mat-option>
-        </mat-select>
-      </mat-form-field>
-      <div class="chart-canvas-wrap">
-        <canvas #chartLawOrder aria-label="Chart for law and order question"></canvas>
+    @if (!surveysLoading() && surveys().length && !surveysError()) {
+      <section
+        class="panel filter-panel"
+        [class.filter-panel--active]="filtersActive()"
+        aria-label="Demographic filters"
+      >
+        <div class="filter-panel-head">
+          <div>
+            <h2 class="panel-title">Demographic filters</h2>
+            <p class="panel-desc">
+              Combine Age Group, Gender, and District. All charts reload from the
+              analytics API for the same filtered population.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="reset-filters-btn"
+            [disabled]="!filtersActive() || loading()"
+            (click)="resetFiltersAndReload()"
+          >
+            Reset filters
+          </button>
+        </div>
+
+        <div class="filter-toolbar">
+          <div class="filter-field">
+            <label class="field-label" for="filter-age">Age Group</label>
+            <div class="select-shell">
+              <select
+                id="filter-age"
+                class="pl-select"
+                [value]="filterAgeGroup()"
+                [disabled]="loading()"
+                (change)="onFilterAgeChange($any($event.target).value)"
+              >
+                @for (opt of ageGroupOptions(); track opt) {
+                  <option [value]="opt">{{ opt }}</option>
+                }
+              </select>
+              <span class="select-chevron" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="filter-gender">Gender</label>
+            <div class="select-shell">
+              <select
+                id="filter-gender"
+                class="pl-select"
+                [value]="filterGender()"
+                [disabled]="loading()"
+                (change)="onFilterGenderChange($any($event.target).value)"
+              >
+                @for (opt of genderOptions(); track opt) {
+                  <option [value]="opt">{{ opt }}</option>
+                }
+              </select>
+              <span class="select-chevron" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <div class="filter-field">
+            <label class="field-label" for="filter-district">District</label>
+            <div class="select-shell">
+              <select
+                id="filter-district"
+                class="pl-select"
+                [value]="filterDistrict()"
+                [disabled]="loading()"
+                (change)="onFilterDistrictChange($any($event.target).value)"
+              >
+                @for (opt of districtOptions(); track opt) {
+                  <option [value]="opt">{{ opt }}</option>
+                }
+              </select>
+              <span class="select-chevron" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+
+        <p class="filter-summary" [class.filter-summary--active]="filtersActive()">
+          Showing: {{ activeFilterSummary() }}
+          @if (!loading() && results()) {
+            · {{ overviewStats().respondents }} matching
+            @if (filtersActive()) {
+              of {{ overviewStats().unfiltered }} total
+            }
+            respondents
+          }
+        </p>
+        @if (filtersActive() && !loading() && hasRespondents()) {
+          <p class="filter-hint">
+            Demographic donuts reflect only the filtered subset. A filter locked to one
+            category will naturally show that category as the full slice of this subset.
+          </p>
+        }
+      </section>
+    }
+
+    @if (loading()) {
+      <div class="state-card" role="status" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Loading survey analytics…</p>
       </div>
-    </section>
+    }
+
+    @if (!loading() && errorMessage() && !surveysError()) {
+      <div class="state-card state-card--error" role="alert">
+        <h2>Unable to load results</h2>
+        <p>{{ errorMessage() }}</p>
+        <button type="button" class="retry-btn" (click)="retry()">Retry</button>
+      </div>
+    }
+
+    @if (!loading() && !errorMessage() && results(); as data) {
+      <section class="stat-grid" aria-label="Survey overview">
+        <article class="stat-card">
+          <span class="stat-icon" aria-hidden="true">R</span>
+          <div>
+            <span class="stat-value">{{ overviewStats().respondents }}</span>
+            <span class="stat-label">
+              {{ filtersActive() ? 'Matching respondents' : 'Total respondents' }}
+            </span>
+          </div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-icon" aria-hidden="true">Q</span>
+          <div>
+            <span class="stat-value">{{ overviewStats().questions }}</span>
+            <span class="stat-label">Total questions</span>
+          </div>
+        </article>
+        <article class="stat-card">
+          <span class="stat-icon" aria-hidden="true">A</span>
+          <div>
+            <span class="stat-value">{{ overviewStats().answered }}</span>
+            <span class="stat-label">Answered responses</span>
+          </div>
+        </article>
+        @if (overviewStats().completionRate !== null) {
+          <article class="stat-card">
+            <span class="stat-icon" aria-hidden="true">%</span>
+            <div>
+              <span class="stat-value">{{ overviewStats().completionRate }}%</span>
+              <span class="stat-label">Completion rate</span>
+            </div>
+          </article>
+        }
+      </section>
+
+      @if (data.warnings.length) {
+        <ul class="warning-list">
+          @for (warning of data.warnings; track warning) {
+            <li>{{ warning }}</li>
+          }
+        </ul>
+      }
+
+      @if (!hasRespondents()) {
+        <div class="state-card">
+          @if (filtersActive()) {
+            <h2>No matching respondents</h2>
+            <p>
+              No responses match the selected demographic filters. Charts are hidden
+              to avoid misleading percentages.
+            </p>
+            <button type="button" class="retry-btn" (click)="resetFiltersAndReload()">
+              Reset filters
+            </button>
+          } @else {
+            <h2>No responses yet</h2>
+            <p>
+              This survey has no submitted responses, so charts are unavailable.
+            </p>
+            <button type="button" class="retry-btn" (click)="retry()">Refresh</button>
+          }
+        </div>
+      }
+
+      @if (hasRespondents()) {
+        @if (visualKeyInsights().length) {
+          <section class="panel">
+            <h2 class="panel-title">Key Insights</h2>
+            <p class="panel-desc">Generated from the current survey and filters.</p>
+            <div class="insight-grid">
+              @for (insight of visualKeyInsights(); track insight.id) {
+                <article class="insight-card" [attr.data-tone]="insight.tone">
+                  <div class="insight-card-top">
+                    <span class="insight-icon" aria-hidden="true">{{ insight.icon }}</span>
+                    <div class="insight-meta">
+                      <span class="insight-kicker">{{ insight.title }}</span>
+                      @if (insight.metricValue) {
+                        <span class="insight-metric">
+                          <strong>{{ insight.metricValue }}</strong>
+                          @if (insight.metricLabel) {
+                            <span>{{ insight.metricLabel }}</span>
+                          }
+                        </span>
+                      }
+                    </div>
+                  </div>
+                  @if (insight.percent !== null) {
+                    <div class="insight-meter" aria-hidden="true">
+                      <div
+                        class="insight-meter-fill"
+                        [style.width.%]="insight.percent"
+                      ></div>
+                    </div>
+                  }
+                  <p class="insight-detail">{{ insight.detail }}</p>
+                </article>
+              }
+            </div>
+          </section>
+        }
+
+        <section class="panel">
+          <h2 class="panel-title">Respondent Demographics</h2>
+          <p class="panel-desc">
+            Age, gender, and district for the current filtered respondent set.
+          </p>
+          <div class="demo-grid demo-grid--three">
+            <article class="demo-card">
+              <h3 class="demo-card-title">Age distribution</h3>
+              <app-analytics-chart
+                [series]="ageChartSeries()"
+                [height]="280"
+                centerMode="total"
+                [centerTotal]="overviewStats().respondents"
+                ariaLabel="Age distribution donut chart"
+              ></app-analytics-chart>
+            </article>
+            <article class="demo-card">
+              <h3 class="demo-card-title">Gender distribution</h3>
+              <app-analytics-chart
+                [series]="genderChartSeries()"
+                [height]="280"
+                centerMode="total"
+                [centerTotal]="overviewStats().respondents"
+                ariaLabel="Gender distribution donut chart"
+              ></app-analytics-chart>
+            </article>
+            <article class="demo-card demo-card--district">
+              <h3 class="demo-card-title">District distribution</h3>
+              <div class="district-chart-wrap">
+                <app-analytics-chart
+                  [series]="districtChartSeries()"
+                  [height]="300"
+                  centerMode="total"
+                  [centerTotal]="overviewStats().respondents"
+                  ariaLabel="District distribution donut chart"
+                ></app-analytics-chart>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        @for (question of data.questionResults; track question.questionId) {
+          <section class="panel question-panel">
+            <h2 class="panel-title">{{ questionTitle(question) }}</h2>
+
+            <div class="question-stats">
+              <span class="chip">{{ answeredCount(question) }} answered</span>
+              <span class="chip chip--muted"
+                >{{ question.unansweredCount }} unanswered</span
+              >
+              @if (question.mostCommonAnswer) {
+                <span class="chip chip--accent"
+                  >Most common: {{ question.mostCommonAnswer }}</span
+                >
+              }
+            </div>
+
+            @if (isMultipleChoice(question)) {
+              <p class="note">
+                {{
+                  question.percentageNote ||
+                    'For multiple-choice questions, percentages may add up to more than 100%.'
+                }}
+              </p>
+            }
+
+            @if (isTextQuestion(question) && question.textSummary) {
+              <div class="text-summary">
+                <h3 class="subsection-title">Text response summary</h3>
+                <p>
+                  {{ question.textSummary.totalTextResponses }} text responses
+                  ({{ question.textSummary.uniqueResponses }} unique).
+                </p>
+                @if (question.textSummary.recurringThemes.length) {
+                  <h4 class="tiny-title">Recurring themes</h4>
+                  <ul>
+                    @for (theme of question.textSummary.recurringThemes; track $index) {
+                      <li>
+                        {{ theme.theme || theme }}
+                        @if (theme.count) {
+                          <span> ({{ theme.count }})</span>
+                        }
+                      </li>
+                    }
+                  </ul>
+                }
+                @if (question.textSummary.sampleResponses.length) {
+                  <h4 class="tiny-title">Sample responses</h4>
+                  <ul>
+                    @for (sample of question.textSummary.sampleResponses; track sample) {
+                      <li>“{{ sample }}”</li>
+                    }
+                  </ul>
+                }
+              </div>
+            }
+
+            @if (!isTextQuestion(question) && questionChart(question); as chart) {
+              <div class="question-chart">
+                <app-analytics-chart
+                  [series]="chart"
+                  [height]="320"
+                  [fullLabels]="questionAnswerLabels(question)"
+                  [percentages]="questionAnswerPercentages(question)"
+                  [myAnswerIndexes]="myAnswerIndexes(question)"
+                  [showLegend]="false"
+                  yAxisLabel="Responses"
+                  [ariaLabel]="'Answers for ' + questionTitle(question)"
+                ></app-analytics-chart>
+              </div>
+            }
+
+            @if (keyInsight(question); as insight) {
+              <article class="key-insight-card">
+                <span class="key-insight-icon" aria-hidden="true">💡</span>
+                <div class="key-insight-body">
+                  <p class="key-insight-kicker">Key insight</p>
+                  <p class="key-insight-text">{{ insight.text }}</p>
+                  @if (insight.percent !== null) {
+                    <div class="key-insight-meter" aria-hidden="true">
+                      <div
+                        class="key-insight-meter-fill"
+                        [style.width.%]="insight.percent"
+                      ></div>
+                    </div>
+                  }
+                </div>
+              </article>
+            }
+          </section>
+        }
+      }
+    }
   </div>
 </div>

@@ -10,4 +10,6 @@ import java.util.List;
 public interface UserResponseRepository extends MongoRepository<UserResponse, String> {
 
     List<UserResponse> findBySurveyId(String surveyId);
+
+    List<UserResponse> findBySurveyIdAndUserIdIn(String surveyId, List<String> userIds);
 }

@@ -8,11 +8,13 @@ import { MatSelectModule } from '@angular/material/select';
 
 import { ResultComponent } from './result/components/result/result.component';
 import { SummaryComponent } from './result/components/summary/summary.component';
+import { AnalyticsChartComponent } from './result/components/analytics-chart/analytics-chart.component';
 
 @NgModule({
   declarations: [
     ResultComponent,
-    SummaryComponent
+    SummaryComponent,
+    AnalyticsChartComponent,
   ],
   imports: [
     CommonModule,
@@ -20,6 +22,13 @@ import { SummaryComponent } from './result/components/summary/summary.component'
     SurveyModule,
     MatFormFieldModule,
     MatSelectModule,
-  ]
+  ],
+  exports: [
+    ResultComponent,
+    SummaryComponent,
+    AnalyticsChartComponent,
+    HomeModule,
+    SurveyModule,
+  ],
 })
 export class FeaturesModule { }

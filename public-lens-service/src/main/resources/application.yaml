@@ -7,3 +7,9 @@ spring:
     mongodb:
       uri: mongodb://localhost:27017/public_lens
       socketTimeout: 20000
+
+# Cognito User Pool used by the Align With Me Angular portal
+cognito:
+  region: eu-north-1
+  userPoolId: eu-north-1_bk9yvbyG5
+  clientId: 53h7c1lf326qo9t0u1ebv7v3mk

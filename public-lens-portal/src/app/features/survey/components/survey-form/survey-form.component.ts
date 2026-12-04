@@ -1,11 +1,13 @@
-import { Component } from '@angular/core';
+import { Component, OnDestroy } from '@angular/core';
 import { FormBuilder, FormGroup, FormArray, FormControl, Validators, AbstractControl, ValidationErrors, ValidatorFn } from '@angular/forms';
 import { Router } from '@angular/router';
-import { Observable, map, startWith, of } from 'rxjs';
+import { Observable, Subscription, map, startWith, of } from 'rxjs';
 
 import { FormDataService } from '../../services/form-data.service';
 import { CookieService } from '../../services/cookie.service';
+import { AuthService } from '../../../../auth.service';
 import { AnswerInfo, AnswerType, QuestionInfo, UserResponseInfo } from '../../../../shared/shared.module';
+import { SurveySummaryInfo } from '../../../../shared/models/survey-summary.model';
 
 /** All 25 Sri Lankan districts (canonical spelling for submission). */
 export const SL_DISTRICTS_ALL: readonly string[] = [
@@ -58,21 +60,34 @@ function slDistrictFromListValidator(): ValidatorFn {
   templateUrl: './survey-form.component.html',
   styleUrl: './survey-form.component.css'
 })
-export class SurveyFormComponent {
+export class SurveyFormComponent implements OnDestroy {
 
   form: FormGroup;
   formData: any;
   /** Set true on first submit attempt so validation messages and highlights show */
   submissionAttempted = false;
 
+  surveys: SurveySummaryInfo[] = [];
+  selectedSurveyId = '';
+  latestSurveyId = '';
+  surveysLoading = true;
+  surveysError = '';
+  formLoading = false;
+  formError = '';
+
   /** Typeahead options for district mat-autocomplete */
   districtFilter$: Observable<string[]> = of([...SL_DISTRICTS_ALL]);
+
+  private surveysSub?: Subscription;
+  private formSub?: Subscription;
+  private userTypeSub?: Subscription;
 
   constructor(
     private fb: FormBuilder,
     private formDataService: FormDataService,
     private router: Router,
-    private cookieService: CookieService
+    private cookieService: CookieService,
+    private auth: AuthService,
   ) {
     this.form = this.fb.group({
       demographics: this.fb.group({}),
@@ -81,10 +96,110 @@ export class SurveyFormComponent {
   }
 
   ngOnInit(): void {
-    this.formDataService.getFormData().subscribe((data: any) => {
-      this.formData = data;
-      this.buildForm(data);
+    this.loadSurveyList();
+  }
+
+  ngOnDestroy(): void {
+    this.surveysSub?.unsubscribe();
+    this.formSub?.unsubscribe();
+    this.userTypeSub?.unsubscribe();
+  }
+
+  get surveyDisplayName(): string {
+    return (
+      this.formData?.surveyName ||
+      this.formData?.title ||
+      this.selectedSurvey()?.surveyName ||
+      'Survey'
+    );
+  }
+
+  get surveyDescription(): string {
+    return this.formData?.description || this.selectedSurvey()?.description || '';
+  }
+
+  selectedSurvey(): SurveySummaryInfo | undefined {
+    return this.surveys.find((s) => s.id === this.selectedSurveyId);
+  }
+
+  isLatestSurvey(id: string): boolean {
+    return !!id && id === this.latestSurveyId;
+  }
+
+  onSurveyChange(surveyId: string): void {
+    if (!surveyId || surveyId === this.selectedSurveyId) {
+      return;
+    }
+    this.loadSurveyForm(surveyId);
+  }
+
+  retrySurveyList(): void {
+    this.loadSurveyList();
+  }
+
+  retrySurveyForm(): void {
+    if (this.selectedSurveyId) {
+      this.loadSurveyForm(this.selectedSurveyId);
+    } else {
+      this.loadSurveyList();
+    }
+  }
+
+  private loadSurveyList(): void {
+    this.surveysLoading = true;
+    this.surveysError = '';
+    this.formData = null;
+    this.formError = '';
+    this.surveysSub?.unsubscribe();
+    this.surveysSub = this.formDataService.getSurveys().subscribe({
+      next: (list) => {
+        this.surveys = list || [];
+        this.surveysLoading = false;
+        if (!this.surveys.length) {
+          this.latestSurveyId = '';
+          this.selectedSurveyId = '';
+          return;
+        }
+        this.latestSurveyId = this.surveys[0].id;
+        this.loadSurveyForm(this.latestSurveyId);
+      },
+      error: () => {
+        this.surveysLoading = false;
+        this.surveysError =
+          'Unable to load surveys. Confirm the Spring Boot service is running.';
+      },
     });
+  }
+
+  private loadSurveyForm(surveyId: string): void {
+    this.selectedSurveyId = surveyId;
+    this.formLoading = true;
+    this.formError = '';
+    this.formData = null;
+    this.submissionAttempted = false;
+    this.formSub?.unsubscribe();
+    this.formSub = this.formDataService.getSurvey(surveyId).subscribe({
+      next: (data: any) => {
+        this.resetFormShell();
+        this.formData = data;
+        this.buildForm(data);
+        this.formLoading = false;
+      },
+      error: () => {
+        this.formLoading = false;
+        this.formError =
+          'Unable to load this survey. Please try another survey or retry.';
+      },
+    });
+  }
+
+  private resetFormShell(): void {
+    this.userTypeSub?.unsubscribe();
+    this.form = this.fb.group({
+      demographics: this.fb.group({}),
+      questions: this.fb.group({}),
+    });
+    this.districtFilter$ = of([...SL_DISTRICTS_ALL]);
   }
 
   /** Validator: at least one checkbox must be selected */
@@ -100,7 +215,7 @@ export class SurveyFormComponent {
     const userEmailCtrl = new FormControl('');
     this.form.addControl('userEmail', userEmailCtrl);
 
-    this.form.get('userType')?.valueChanges.subscribe((v) => {
+    this.userTypeSub = this.form.get('userType')!.valueChanges.subscribe((v) => {
       if (v === 'Email') {
         userEmailCtrl.setValidators([Validators.required, Validators.email]);
       } else {
@@ -248,6 +363,7 @@ export class SurveyFormComponent {
     return this.formData?.demographics?.find(
       (q: any) =>
         q.questionId === 'q1' ||
+        q.questionId === 'd1' ||
         (q.text && (q.text.toLowerCase().includes('age') || q.text.toLowerCase().includes('age group')))
     );
   }
@@ -257,6 +373,7 @@ export class SurveyFormComponent {
     return this.formData?.demographics?.find(
       (q: any) =>
         q.questionId === 'q2' ||
+        q.questionId === 'd2' ||
         (q.text && q.text.toLowerCase().includes('gender'))
     );
   }
@@ -280,6 +397,7 @@ export class SurveyFormComponent {
   isDistrictQuestion(q: any): boolean {
     return (
       q?.questionId === 'q3' ||
+      q?.questionId === 'd3' ||
       (q?.text && q.text.toLowerCase().includes('district'))
     );
   }
@@ -351,7 +469,11 @@ export class SurveyFormComponent {
     const formValues = this.form.getRawValue();
     const userType = formValues['userType'];
     let userId: string;
-    if (userType === 'ANONYMOUS') {
+    // Prefer Cognito `sub` when signed in so Results "Your answer" can match securely.
+    const cognitoSub = this.auth.isLoggedIn() ? this.auth.getSub() : null;
+    if (cognitoSub) {
+      userId = cognitoSub;
+    } else if (userType === 'ANONYMOUS') {
       userId = this.getAnonymousUserId();
     } else {
       userId = formValues['userEmail'];

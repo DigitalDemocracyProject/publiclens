@@ -1,20 +1,71 @@
 import {
-  AfterViewInit,
   Component,
-  ElementRef,
+  HostListener,
   OnDestroy,
   PLATFORM_ID,
-  ViewChild,
+  afterNextRender,
+  computed,
   inject,
+  signal,
 } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import { Chart, ChartConfiguration, registerables } from 'chart.js';
+import { ActivatedRoute, Router } from '@angular/router';
+import {
+  Subject,
+  Subscription,
+  catchError,
+  debounceTime,
+  distinctUntilChanged,
+  of,
+  switchMap,
+  tap,
+} from 'rxjs';
+import { AnalyticsService } from '../../../../analytics.service';
+import { AuthService } from '../../../../auth.service';
+import { FormDataService } from '../../../survey/services/form-data.service';
+import { SurveySummaryInfo } from '../../../../shared/models/survey-summary.model';
+import {
+  ChartSeries,
+  DemographicDim,
+  DemographicOverview,
+  DemographicSegment,
+  FilterOptions,
+  QuestionResult,
+  SurveyResultsResponse,
+} from '../../../../shared/models/survey-results.model';
+import { MySurveyAnswersResponse } from '../../../../shared/models/my-survey-answers.model';
 
-type DimId = 'voting' | 'age' | 'district';
+export type InsightTone =
+  | 'teal'
+  | 'amber'
+  | 'indigo'
+  | 'rose'
+  | 'slate'
+  | 'violet';
 
-interface ChartBlock {
-  questionId: string;
+export interface VisualInsight {
+  id: string;
+  tone: InsightTone;
+  icon: string;
   title: string;
+  detail: string;
+  metricLabel: string | null;
+  metricValue: string | null;
+  percent: number | null;
+}
+
+export interface AnswerRankBar {
+  label: string;
+  count: number;
+  percentage: number;
+  isTop: boolean;
+}
+
+interface AnalyticsQuery {
+  surveyId: string;
+  ageGroup: string;
+  gender: string;
+  district: string;
 }
 
 @Component({
@@ -22,182 +73,706 @@ interface ChartBlock {
   standalone: false,
   templateUrl: './result.component.html',
   styleUrl: './result.component.css',
+  host: { ngSkipHydration: 'true' },
 })
-export class ResultComponent implements AfterViewInit, OnDestroy {
+export class ResultComponent implements OnDestroy {
+  private readonly analytics = inject(AnalyticsService);
+  private readonly formDataService = inject(FormDataService);
+  private readonly auth = inject(AuthService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly platformId = inject(PLATFORM_ID);
   private readonly browser = isPlatformBrowser(this.platformId);
 
-  @ViewChild('chartSalaries') chartSalariesRef?: ElementRef<HTMLCanvasElement>;
-  @ViewChild('chartLawOrder') chartLawOrderRef?: ElementRef<HTMLCanvasElement>;
+  private surveysSub?: Subscription;
+  private querySub?: Subscription;
+  private myAnswersSub?: Subscription;
+  private readonly query$ = new Subject<AnalyticsQuery>();
 
-  private chartSalaries?: Chart;
-  private chartLawOrder?: Chart;
+  readonly surveys = signal<SurveySummaryInfo[]>([]);
+  readonly surveysLoading = signal(true);
+  readonly surveysError = signal('');
+  readonly latestSurveyId = signal('');
+  readonly surveyId = signal('');
+  readonly loading = signal(true);
+  readonly errorMessage = signal('');
+  readonly results = signal<SurveyResultsResponse | null>(null);
+  readonly showDetails = signal<Record<string, boolean>>({});
+  readonly selectedDim = signal<Record<string, DemographicDim>>({});
+  /** questionId -> selected answerIds for the logged-in Cognito user. */
+  readonly myAnswerIdsByQuestion = signal<Record<string, string[]>>({});
 
-  readonly questions: ChartBlock[] = [
-    {
-      questionId: 'q5',
-      title: 'What is your opinion on the increased state sector salaries?',
-    },
-    {
-      questionId: 'q6',
-      title:
-        'How effective do you think the government has been in maintaining law and order, particularly in addressing underworld and drug-related activities?',
-    },
-  ];
+  readonly filterAgeGroup = signal('All');
+  readonly filterGender = signal('All');
+  readonly filterDistrict = signal('All');
+  readonly surveyMenuOpen = signal(false);
 
-  readonly dimensions: { id: DimId; label: string }[] = [
-    { id: 'voting', label: 'Voting behaviour' },
+  /** Stable options from unfiltered API payload (do not shrink when filters apply). */
+  readonly filterOptions = signal<FilterOptions>({
+    ageGroups: [],
+    genders: [],
+    districts: [],
+  });
+
+  readonly dimensions: { id: DemographicDim; label: string }[] = [
     { id: 'age', label: 'Age group' },
+    { id: 'gender', label: 'Gender' },
     { id: 'district', label: 'District' },
   ];
 
-  selectedDimQ5: DimId = 'voting';
-  selectedDimQ6: DimId = 'voting';
+  readonly hasRespondents = computed(
+    () => (this.results()?.totalRespondents ?? 0) > 0,
+  );
 
-  /** Demo percentages — replace with API-driven aggregates when available */
-  private readonly q5Data: Record<DimId, { labels: string[]; datasets: { label: string; data: number[] }[] }> = {
-    voting: {
-      labels: ['Ruling party', 'Another party', 'Did not vote', 'Prefer not to say'],
-      datasets: [
-        { label: 'Strongly agree', data: [45, 30, 40, 50] },
-        { label: 'Agree', data: [30, 20, 20, 10] },
-        { label: 'Neutral', data: [10, 30, 20, 20] },
-        { label: 'Oppose', data: [10, 10, 10, 10] },
-        { label: 'Strongly oppose', data: [5, 10, 10, 10] },
-      ],
-    },
-    age: {
-      labels: ['18–24', '25–34', '35–44', '45–54', '55+'],
-      datasets: [
-        { label: 'Strongly agree', data: [38, 42, 44, 48, 52] },
-        { label: 'Agree', data: [28, 30, 32, 28, 26] },
-        { label: 'Neutral', data: [18, 14, 12, 12, 10] },
-        { label: 'Oppose', data: [10, 8, 8, 7, 7] },
-        { label: 'Strongly oppose', data: [6, 6, 4, 5, 5] },
-      ],
-    },
-    district: {
-      labels: ['Colombo', 'Gampaha', 'Kandy', 'Galle', 'Jaffna'],
-      datasets: [
-        { label: 'Strongly agree', data: [48, 44, 40, 42, 36] },
-        { label: 'Agree', data: [28, 30, 32, 28, 24] },
-        { label: 'Neutral', data: [12, 14, 16, 18, 22] },
-        { label: 'Oppose', data: [8, 8, 8, 8, 10] },
-        { label: 'Strongly oppose', data: [4, 4, 4, 4, 8] },
-      ],
-    },
-  };
+  readonly surveyTitle = computed(() => {
+    const fromList = this.surveys().find((s) => s.id === this.surveyId());
+    return (
+      fromList?.surveyName ||
+      this.results()?.surveySummary?.surveyName ||
+      this.results()?.surveyName ||
+      'Survey results'
+    );
+  });
 
-  private readonly q6Data: Record<DimId, { labels: string[]; datasets: { label: string; data: number[] }[] }> = {
-    voting: {
-      labels: ['Ruling party', 'Another party', 'Did not vote', 'Prefer not to say'],
-      datasets: [
-        { label: 'Very effective', data: [35, 22, 28, 40] },
-        { label: 'Somewhat effective', data: [30, 28, 30, 25] },
-        { label: 'Neutral', data: [20, 25, 22, 20] },
-        { label: 'Ineffective', data: [10, 15, 12, 10] },
-        { label: 'Very ineffective', data: [5, 10, 8, 5] },
-      ],
-    },
-    age: {
-      labels: ['18–24', '25–34', '35–44', '45–54', '55+'],
-      datasets: [
-        { label: 'Very effective', data: [28, 32, 34, 36, 38] },
-        { label: 'Somewhat effective', data: [32, 30, 28, 26, 24] },
-        { label: 'Neutral', data: [22, 20, 20, 18, 18] },
-        { label: 'Ineffective', data: [12, 12, 12, 12, 12] },
-        { label: 'Very ineffective', data: [6, 6, 6, 8, 8] },
-      ],
-    },
-    district: {
-      labels: ['Colombo', 'Gampaha', 'Kandy', 'Galle', 'Jaffna'],
-      datasets: [
-        { label: 'Very effective', data: [36, 34, 30, 32, 28] },
-        { label: 'Somewhat effective', data: [30, 30, 32, 28, 26] },
-        { label: 'Neutral', data: [18, 18, 20, 22, 24] },
-        { label: 'Ineffective', data: [10, 12, 12, 12, 14] },
-        { label: 'Very ineffective', data: [6, 6, 6, 6, 8] },
-      ],
-    },
-  };
+  readonly surveyDescription = computed(
+    () =>
+      this.results()?.surveySummary?.description ||
+      this.results()?.description ||
+      '',
+  );
 
-  ngAfterViewInit(): void {
-    if (!this.browser) return;
-    Chart.register(...registerables);
-    queueMicrotask(() => {
-      this.renderSalaries();
-      this.renderLawOrder();
+  readonly responseRateNote = computed(
+    () => this.results()?.surveySummary?.responseRateNote || '',
+  );
+
+  readonly keyInsights = computed(() => this.results()?.keyInsights || []);
+
+  readonly visualKeyInsights = computed(() =>
+    this.keyInsights().map((text, index) => this.toVisualInsight(text, `key-${index}`)),
+  );
+
+  readonly demographics = computed<DemographicOverview | null>(
+    () =>
+      this.results()?.overallDemographics ||
+      this.results()?.demographicOverview ||
+      null,
+  );
+
+  readonly overviewStats = computed(() => {
+    const data = this.results();
+    const respondents =
+      data?.matchedRespondents ?? data?.totalRespondents ?? 0;
+    const unfiltered = data?.unfilteredTotalRespondents ?? respondents;
+    const questions = data?.totalQuestions ?? 0;
+    const items = data?.questionResults || [];
+    const answered = items.reduce(
+      (sum, q) => sum + (q.answeredCount ?? q.totalResponses ?? 0),
+      0,
+    );
+    const unanswered = items.reduce(
+      (sum, q) => sum + (q.unansweredCount ?? 0),
+      0,
+    );
+    const possible = respondents * questions;
+    const completionRate =
+      possible > 0 ? Math.round((answered / possible) * 1000) / 10 : null;
+
+    return {
+      respondents,
+      unfiltered,
+      questions,
+      answered,
+      unanswered,
+      completionRate,
+    };
+  });
+
+  readonly filtersActive = computed(
+    () =>
+      this.filterAgeGroup() !== 'All' ||
+      this.filterGender() !== 'All' ||
+      this.filterDistrict() !== 'All',
+  );
+
+  readonly ageGroupOptions = computed(() => [
+    'All',
+    ...this.uniqueOptions(this.filterOptions().ageGroups),
+  ]);
+
+  readonly genderOptions = computed(() => [
+    'All',
+    ...this.uniqueOptions(this.filterOptions().genders),
+  ]);
+
+  readonly districtOptions = computed(() => [
+    'All',
+    ...this.uniqueOptions(this.filterOptions().districts),
+  ]);
+
+  readonly activeFilterSummary = computed(() => {
+    const parts: string[] = [];
+    if (this.filterAgeGroup() !== 'All') {
+      parts.push(`Age: ${this.filterAgeGroup()}`);
+    }
+    if (this.filterGender() !== 'All') {
+      parts.push(`Gender: ${this.filterGender()}`);
+    }
+    if (this.filterDistrict() !== 'All') {
+      parts.push(`District: ${this.filterDistrict()}`);
+    }
+    return parts.length ? parts.join(' · ') : 'All respondents';
+  });
+
+  /** Stable donut series — avoid new object identity every change-detection pass. */
+  readonly ageChartSeries = computed(() =>
+    this.segmentsToDonut(this.demographics()?.ageGroups || [], 'Age groups'),
+  );
+
+  readonly genderChartSeries = computed(() =>
+    this.segmentsToDonut(this.demographics()?.genders || [], 'Gender'),
+  );
+
+  readonly districtChartSeries = computed(() =>
+    this.segmentsToDonut(this.demographics()?.districts || [], 'Districts'),
+  );
+
+  readonly questionChartById = computed(() => {
+    const map: Record<
+      string,
+      {
+        chart: ChartSeries | null;
+        labels: string[];
+        percentages: number[];
+      }
+    > = {};
+    for (const question of this.results()?.questionResults || []) {
+      map[question.questionId] = {
+        chart: this.buildPrimaryAnswerChart(question),
+        labels: this.buildQuestionAnswerLabels(question),
+        percentages: (question.answerDistribution || []).map(
+          (row) => Number(row.percentage) || 0,
+        ),
+      };
+    }
+    return map;
+  });
+
+  constructor() {
+    afterNextRender(() => {
+      if (!this.browser) {
+        return;
+      }
+      this.bindAnalyticsQueryStream();
+      this.loadSurveyList();
     });
   }
 
   ngOnDestroy(): void {
-    this.chartSalaries?.destroy();
-    this.chartLawOrder?.destroy();
+    this.surveysSub?.unsubscribe();
+    this.querySub?.unsubscribe();
+    this.myAnswersSub?.unsubscribe();
+    this.query$.complete();
   }
 
-  onDimQ5Change(dim: DimId): void {
-    this.selectedDimQ5 = dim;
-    this.renderSalaries();
+  isLatestSurvey(id: string): boolean {
+    return !!id && id === this.latestSurveyId();
   }
 
-  onDimQ6Change(dim: DimId): void {
-    this.selectedDimQ6 = dim;
-    this.renderLawOrder();
+  toggleSurveyMenu(): void {
+    this.surveyMenuOpen.update((open) => !open);
   }
 
-  private renderSalaries(): void {
-    const canvas = this.chartSalariesRef?.nativeElement;
-    if (!canvas) return;
-    this.chartSalaries?.destroy();
-    const cfg = this.buildConfig(this.q5Data[this.selectedDimQ5], 'Responses (%)');
-    this.chartSalaries = new Chart(canvas, cfg);
+  closeSurveyMenu(): void {
+    this.surveyMenuOpen.set(false);
   }
 
-  private renderLawOrder(): void {
-    const canvas = this.chartLawOrderRef?.nativeElement;
-    if (!canvas) return;
-    this.chartLawOrder?.destroy();
-    const cfg = this.buildConfig(this.q6Data[this.selectedDimQ6], 'Responses (%)');
-    this.chartLawOrder = new Chart(canvas, cfg);
+  chooseSurvey(surveyId: string): void {
+    this.closeSurveyMenu();
+    this.onSurveySelect(surveyId);
   }
 
-  private buildConfig(
-    block: { labels: string[]; datasets: { label: string; data: number[] }[] },
-    yTitle: string,
-  ): ChartConfiguration<'bar'> {
-    const colors = ['#0d9488', '#14b8a6', '#5eead4', '#f59e0b', '#ef4444'];
+  @HostListener('document:click', ['$event'])
+  onDocumentClick(event: MouseEvent): void {
+    if (!this.surveyMenuOpen()) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('.survey-picker')) {
+      return;
+    }
+    this.closeSurveyMenu();
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscape(): void {
+    this.closeSurveyMenu();
+  }
+
+  onSurveySelect(surveyId: string): void {
+    const id = (surveyId || '').trim();
+    if (!id || id === this.surveyId()) {
+      return;
+    }
+    this.resetFilters();
+    this.surveyId.set(id);
+    this.myAnswerIdsByQuestion.set({});
+    this.filterOptions.set({ ageGroups: [], genders: [], districts: [] });
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { surveyId: id },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+    this.enqueueLoad();
+  }
+
+  onFilterAgeChange(value: string): void {
+    this.filterAgeGroup.set(value || 'All');
+    this.enqueueLoad();
+  }
+
+  onFilterGenderChange(value: string): void {
+    this.filterGender.set(value || 'All');
+    this.enqueueLoad();
+  }
+
+  onFilterDistrictChange(value: string): void {
+    this.filterDistrict.set(value || 'All');
+    this.enqueueLoad();
+  }
+
+  resetFilters(): void {
+    this.filterAgeGroup.set('All');
+    this.filterGender.set('All');
+    this.filterDistrict.set('All');
+  }
+
+  resetFiltersAndReload(): void {
+    this.resetFilters();
+    this.enqueueLoad();
+  }
+
+  retry(): void {
+    if (this.surveysError()) {
+      this.loadSurveyList();
+      return;
+    }
+    this.enqueueLoad(true);
+  }
+
+  questionTitle(question: QuestionResult): string {
+    return question.displayTitle || question.questionText || 'Untitled question';
+  }
+
+  answeredCount(question: QuestionResult): number {
+    return question.answeredCount ?? question.totalResponses ?? 0;
+  }
+
+  isTextQuestion(question: QuestionResult): boolean {
+    const category = (question.analysisCategory || '').toLowerCase();
+    if (category === 'text') {
+      return true;
+    }
+    const type = (question.questionType || '').toLowerCase();
+    return ['text', 'textarea', 'open_text', 'open', 'short_text', 'long_text'].includes(
+      type,
+    );
+  }
+
+  isMultipleChoice(question: QuestionResult): boolean {
+    return (question.analysisCategory || '').toLowerCase() === 'multiple_choice';
+  }
+
+  questionChart(question: QuestionResult): ChartSeries | null {
+    return this.questionChartById()[question.questionId]?.chart || null;
+  }
+
+  questionAnswerLabels(question: QuestionResult): string[] {
+    return this.questionChartById()[question.questionId]?.labels || [];
+  }
+
+  questionAnswerPercentages(question: QuestionResult): number[] {
+    return this.questionChartById()[question.questionId]?.percentages || [];
+  }
+
+  /**
+   * Indexes into the question's answerDistribution / vertical bar for "Your answer".
+   * Prefers stable answerId matches; no marker when logged out or unanswered.
+   */
+  myAnswerIndexes(question: QuestionResult): number[] {
+    if (!this.auth.isLoggedIn()) {
+      return [];
+    }
+    const selected = this.myAnswerIdsByQuestion()[question.questionId] || [];
+    if (!selected.length) {
+      return [];
+    }
+    const selectedSet = new Set(selected.map((id) => String(id)));
+    const dist = question.answerDistribution || [];
+    const indexes: number[] = [];
+    dist.forEach((row, index) => {
+      const answerId = row.answerId != null ? String(row.answerId) : '';
+      if (answerId && selectedSet.has(answerId)) {
+        indexes.push(index);
+      }
+    });
+    return indexes;
+  }
+
+  /**
+   * Compact visual insight for a question — prefer most-popular finding over
+   * long demographic comparison / count-only bullets.
+   */
+  keyInsight(
+    question: QuestionResult,
+  ): { text: string; percent: number | null } | null {
+    if (this.isTextQuestion(question)) {
+      const themes = question.textSummary?.recurringThemes || [];
+      if (themes.length) {
+        const top = themes[0] as { theme?: string; count?: number };
+        const theme = top.theme || String(themes[0]);
+        return {
+          text: `Most common theme in text responses: “${theme}”.`,
+          percent: null,
+        };
+      }
+      const n = question.textSummary?.totalTextResponses ?? 0;
+      return n > 0
+        ? { text: `${n} text response(s) were submitted for this question.`, percent: null }
+        : null;
+    }
+
+    const top = [...(question.answerDistribution || [])]
+      .filter((row) => row.count > 0)
+      .sort((a, b) => b.count - a.count || b.percentage - a.percentage)[0];
+
+    if (top) {
+      const label = this.answerLabel(top);
+      const pct = Number(top.percentage);
+      const pctText = Number.isFinite(pct) ? pct.toFixed(pct % 1 === 0 ? 0 : 1) : null;
+      return {
+        text: pctText
+          ? `Most respondents selected “${label}” (${pctText}%).`
+          : `Most respondents selected “${label}”.`,
+        percent: Number.isFinite(pct) ? pct : null,
+      };
+    }
+
+    // Fallback: first non-count insight from analytics (skip answered/unanswered tallies).
+    const skip = /answered this question|left this question unanswered|unanswered/i;
+    const fromApi = (question.insights || []).find((line) => !skip.test(line));
+    return fromApi ? { text: fromApi, percent: null } : null;
+  }
+
+  /** Vertical column chart from analytics (forces chartType bar). */
+  private buildPrimaryAnswerChart(question: QuestionResult): ChartSeries | null {
+    if (this.isTextQuestion(question)) {
+      return null;
+    }
+    // Prefer building from answerDistribution so counts stay aligned with tooltips.
+    const fromDist = this.distributionToVerticalBar(question);
+    if (fromDist) {
+      return fromDist;
+    }
+    const charts = question.charts || {};
+    const source =
+      charts['answerDistributionBar'] ||
+      charts['answerDistributionHorizontalBar'] ||
+      charts['answerDistributionDonut'] ||
+      null;
+    if (!source) {
+      return null;
+    }
     return {
-      type: 'bar',
-      data: {
-        labels: block.labels,
-        datasets: block.datasets.map((ds, i) => ({
-          label: ds.label,
-          data: ds.data,
-          backgroundColor: colors[i % colors.length],
-          borderRadius: 4,
-        })),
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            position: 'bottom',
-            labels: { boxWidth: 12, font: { size: 11 } },
-          },
-        },
-        scales: {
-          x: {
-            stacked: false,
-            ticks: { maxRotation: 45, minRotation: 0, font: { size: 10 } },
-          },
-          y: {
-            beginAtZero: true,
-            max: 100,
-            title: { display: true, text: yTitle },
-          },
-        },
-      },
+      chartType: 'bar',
+      labels: [...(source.labels || [])],
+      datasets: (source.datasets || []).map((ds) => ({
+        ...ds,
+        data: [...(ds.data || [])],
+      })),
+      valueUnit: source.valueUnit || 'count',
     };
+  }
+
+  private buildQuestionAnswerLabels(question: QuestionResult): string[] {
+    const dist = question.answerDistribution || [];
+    if (dist.length) {
+      return dist.map((row) => this.answerLabel(row));
+    }
+    return (question.charts?.['answerDistributionBar']?.labels ||
+      question.charts?.['answerDistributionHorizontalBar']?.labels ||
+      []) as string[];
+  }
+
+  formatPercent(value: number | null | undefined): string {
+    const n = Number(value);
+    if (!Number.isFinite(n)) {
+      return '0%';
+    }
+    return `${n.toFixed(n % 1 === 0 ? 0 : 1)}%`;
+  }
+
+  answerLabel(item: { answerText?: string; answer?: string }): string {
+    return item.answer || item.answerText || '';
+  }
+
+  private segmentsToDonut(
+    segments: DemographicSegment[],
+    label: string,
+  ): ChartSeries | null {
+    const rows = (segments || []).filter((s) => s.count > 0);
+    if (!rows.length) {
+      return null;
+    }
+    return {
+      chartType: 'donut',
+      labels: rows.map((s) => s.label),
+      datasets: [{ label, data: rows.map((s) => s.count) }],
+      valueUnit: 'count',
+    };
+  }
+
+  private distributionToVerticalBar(question: QuestionResult): ChartSeries | null {
+    const rows = question.answerDistribution || [];
+    if (!rows.length) {
+      return null;
+    }
+    return {
+      chartType: 'bar',
+      labels: rows.map((r) => this.answerLabel(r)),
+      datasets: [{ label: 'Responses', data: rows.map((r) => r.count) }],
+      valueUnit: 'count',
+    };
+  }
+
+  private bindAnalyticsQueryStream(): void {
+    this.querySub = this.query$
+      .pipe(
+        debounceTime(150),
+        distinctUntilChanged(
+          (a, b) =>
+            a.surveyId === b.surveyId &&
+            a.ageGroup === b.ageGroup &&
+            a.gender === b.gender &&
+            a.district === b.district,
+        ),
+        tap(() => {
+          this.loading.set(true);
+          this.errorMessage.set('');
+        }),
+        switchMap((query) =>
+          this.analytics
+            .getSurveyResults(query.surveyId, {
+              ageGroup: query.ageGroup,
+              gender: query.gender,
+              district: query.district,
+            })
+            .pipe(
+              catchError((err: Error) => {
+                this.errorMessage.set(
+                  err?.message || 'Failed to load survey analytics.',
+                );
+                this.loading.set(false);
+                return of(null);
+              }),
+            ),
+        ),
+      )
+      .subscribe((data) => {
+        if (!data) {
+          return;
+        }
+        if (data.filterOptions) {
+          this.filterOptions.set({
+            ageGroups: this.uniqueOptions(data.filterOptions.ageGroups || []),
+            genders: this.uniqueOptions(data.filterOptions.genders || []),
+            districts: this.uniqueOptions(data.filterOptions.districts || []),
+          });
+          this.sanitizeActiveFilters();
+        }
+
+        const dims: Record<string, DemographicDim> = {};
+        const details: Record<string, boolean> = { ...this.showDetails() };
+        for (const q of data.questionResults || []) {
+          dims[q.questionId] = this.selectedDim()[q.questionId] || 'age';
+          if (details[q.questionId] === undefined) {
+            details[q.questionId] = false;
+          }
+        }
+        this.selectedDim.set(dims);
+        this.showDetails.set(details);
+        this.results.set(data);
+        this.loading.set(false);
+        this.loadMyAnswers(this.surveyId());
+      });
+  }
+
+  private loadMyAnswers(surveyId: string): void {
+    this.myAnswersSub?.unsubscribe();
+    if (!surveyId || !this.auth.isLoggedIn()) {
+      this.myAnswerIdsByQuestion.set({});
+      return;
+    }
+    this.myAnswersSub = this.formDataService.getMySurveyAnswers(surveyId).subscribe({
+      next: (payload: MySurveyAnswersResponse) => {
+        const map: Record<string, string[]> = {};
+        for (const row of payload?.answers || []) {
+          if (!row?.questionId) {
+            continue;
+          }
+          map[row.questionId] = (row.answerIds || [])
+            .map((id) => String(id || '').trim())
+            .filter(Boolean);
+        }
+        this.myAnswerIdsByQuestion.set(map);
+      },
+      error: () => {
+        this.myAnswerIdsByQuestion.set({});
+      },
+    });
+  }
+
+  private enqueueLoad(force = false): void {
+    const id = this.surveyId();
+    if (!id || !this.browser) {
+      return;
+    }
+    if (force) {
+      this.analytics.invalidate(id);
+    }
+    this.query$.next({
+      surveyId: id,
+      ageGroup: this.filterAgeGroup(),
+      gender: this.filterGender(),
+      district: this.filterDistrict(),
+    });
+  }
+
+  private loadSurveyList(): void {
+    this.surveysLoading.set(true);
+    this.surveysError.set('');
+    this.surveysSub?.unsubscribe();
+    this.surveysSub = this.formDataService.getSurveys().subscribe({
+      next: (list) => {
+        const surveys = list || [];
+        this.surveys.set(surveys);
+        this.surveysLoading.set(false);
+        if (!surveys.length) {
+          this.loading.set(false);
+          this.errorMessage.set('No surveys are available yet.');
+          return;
+        }
+        this.latestSurveyId.set(surveys[0].id);
+        const fromQuery = (
+          this.route.snapshot.queryParamMap.get('surveyId') || ''
+        ).trim();
+        const preferred =
+          fromQuery && surveys.some((s) => s.id === fromQuery)
+            ? fromQuery
+            : surveys[0].id;
+        this.surveyId.set(preferred);
+        if (!fromQuery) {
+          void this.router.navigate([], {
+            relativeTo: this.route,
+            queryParams: { surveyId: preferred },
+            queryParamsHandling: 'merge',
+            replaceUrl: true,
+          });
+        }
+        this.enqueueLoad(true);
+      },
+      error: () => {
+        this.surveysLoading.set(false);
+        this.loading.set(false);
+        const msg =
+          'Unable to load surveys. Confirm the Spring Boot service is running.';
+        this.surveysError.set(msg);
+        this.errorMessage.set(msg);
+      },
+    });
+  }
+
+  private sanitizeActiveFilters(): void {
+    const opts = this.filterOptions();
+    if (
+      this.filterAgeGroup() !== 'All' &&
+      !opts.ageGroups.includes(this.filterAgeGroup())
+    ) {
+      this.filterAgeGroup.set('All');
+    }
+    if (
+      this.filterGender() !== 'All' &&
+      !opts.genders.includes(this.filterGender())
+    ) {
+      this.filterGender.set('All');
+    }
+    if (
+      this.filterDistrict() !== 'All' &&
+      !opts.districts.includes(this.filterDistrict())
+    ) {
+      this.filterDistrict.set('All');
+    }
+  }
+
+  private uniqueOptions(values: string[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of values || []) {
+      const v = String(raw || '').trim();
+      if (!v || v.toLowerCase() === 'all' || seen.has(v)) {
+        continue;
+      }
+      seen.add(v);
+      out.push(v);
+    }
+    return out;
+  }
+
+  private toVisualInsight(text: string, id: string): VisualInsight {
+    const tones: InsightTone[] = [
+      'teal',
+      'amber',
+      'indigo',
+      'rose',
+      'slate',
+      'violet',
+    ];
+    const icons = ['★', '%', '↗', '◆', '●', '▣'];
+    const tone = tones[Math.abs(this.hash(id)) % tones.length];
+    const icon = icons[Math.abs(this.hash(id + 'i')) % icons.length];
+
+    const percentMatch = text.match(/(\d+(?:\.\d+)?)\s*%/);
+    const percent = percentMatch ? Number(percentMatch[1]) : null;
+    const quoted = text.match(/[“"]([^”"]+)[”"]/);
+    const title = quoted?.[1] || this.insightTitle(text);
+    const metricValue = percentMatch ? `${percentMatch[1]}%` : null;
+
+    return {
+      id,
+      tone,
+      icon,
+      title,
+      detail: text,
+      metricLabel: percent != null ? 'of responses' : null,
+      metricValue,
+      percent,
+    };
+  }
+
+  private insightTitle(text: string): string {
+    const trimmed = text.trim();
+    if (trimmed.length <= 42) {
+      return trimmed;
+    }
+    return `${trimmed.slice(0, 39).trim()}…`;
+  }
+
+  private hash(value: string): number {
+    let h = 0;
+    for (let i = 0; i < value.length; i++) {
+      h = (h << 5) - h + value.charCodeAt(i);
+      h |= 0;
+    }
+    return h;
   }
 }

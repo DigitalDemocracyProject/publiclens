@@ -79,7 +79,9 @@
   margin: 0 auto;
   background: currentColor;
   border-radius: 1px;
-  transition: transform 0.2s ease, opacity 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    opacity 0.2s ease;
 }
 
 .header-inner.nav-menu-open .nav-toggle-bar:nth-child(1) {

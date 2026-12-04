@@ -40,11 +40,12 @@ coverage.xml
 # --- Environment / configuration ---
 .env
 .env.*
-*.ini
 *.cfg
 *.toml
 *.yaml
 *.yml
+!pytest.ini
+.pip_packages/
 instance/
 config.pyc
 

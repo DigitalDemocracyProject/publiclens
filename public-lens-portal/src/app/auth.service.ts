@@ -72,15 +72,44 @@ export class AuthService {
     return localStorage.getItem('access_token');
   }
 
+  /** Prefer id_token (has email + sub) for Spring Cognito validation / historical userId match. */
+  getBearerToken(): string | null {
+    if (!isPlatformBrowser(this.platformId)) {
+      return null;
+    }
+    return localStorage.getItem('id_token') || localStorage.getItem('access_token');
+  }
+
+  private readIdTokenPayload(): Record<string, unknown> | null {
+    if (!isPlatformBrowser(this.platformId)) {
+      return null;
+    }
+    const token = localStorage.getItem('id_token');
+    if (!token) {
+      return null;
+    }
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      return payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Cognito unique subject (`sub`) from the ID token. */
+  getSub(): string | null {
+    const payload = this.readIdTokenPayload();
+    const sub = payload?.['sub'];
+    return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
+  }
+
   /** Get email from ID token */
   getEmail(): string | null {
-    if (!isPlatformBrowser(this.platformId)) return null;
-
-    const token = localStorage.getItem('id_token');
-    if (!token) return null;
-
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload['email'] || null;
+    const payload = this.readIdTokenPayload();
+    const email = payload?.['email'];
+    return typeof email === 'string' && email.trim() ? email.trim() : null;
   }
 
   /** Logout */
@@ -103,14 +132,11 @@ export class AuthService {
 
   /** Get username from ID token */
   getUsername(): string | null {
-    if (!isPlatformBrowser(this.platformId)) {
+    const payload = this.readIdTokenPayload();
+    if (!payload) {
       return null;
     }
-
-    const token = localStorage.getItem('id_token');
-    if (!token) return null;
-
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload['cognito:username'] || payload['email'] || 'User';
+    const username = payload['cognito:username'] || payload['email'];
+    return typeof username === 'string' && username.trim() ? username.trim() : 'User';
   }
 }
